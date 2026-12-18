@@ -2,16 +2,44 @@ import akshare as ak
 import pandas as pd
 from pathlib import Path
 
+
 def fetch_active_50etf_options() -> pd.DataFrame:
-    """获取当前挂牌的上证50ETF期权合约列表（新浪/上交所源）"""
-    months_df = ak.option_sse_list_sina(symbol="50ETF", exchange="null")
+    """获取当前挂牌的上证50ETF期权合约列表（带异常处理与多源兜底）"""
     all_codes = []
-    for m in months_df[:2]:
-        call_df = ak.option_sse_codes_sina(symbol="看涨期权", trade_date=m, underlying="510050")
-        put_df = ak.option_sse_codes_sina(symbol="看跌期权", trade_date=m, underlying="510050")
-        for _, row in pd.concat([call_df, put_df]).iterrows():
-            all_codes.append(row.iloc[0])
-    return pd.DataFrame({"contract_code": all_codes})
+
+    # 方案1：新浪接口
+    try:
+        months_df = ak.option_sse_list_sina(symbol="50ETF", exchange="null")
+        for m in months_df[:2]:
+            for opt_type in ["看涨期权", "看跌期权"]:
+                try:
+                    df = ak.option_sse_codes_sina(
+                        symbol=opt_type, trade_date=m, underlying="510050"
+                    )
+                    if df is not None and not df.empty:
+                        all_codes.extend(df.iloc[:, 0].astype(str).tolist())
+                except Exception:
+                    continue
+        if all_codes:
+            return pd.DataFrame({"contract_code": list(dict.fromkeys(all_codes))})
+    except Exception:
+        pass
+
+    # 方案2：东方财富实时期权行情接口兜底（对海外 IP 兼容性通常更好）
+    try:
+        em_df = ak.option_current_em()
+        if em_df is not None and not em_df.empty:
+            mask = em_df.apply(
+                lambda col: col.astype(str).str.contains("50ETF", na=False)
+            ).any(axis=1)
+            filtered = em_df[mask].copy()
+            if not filtered.empty:
+                return filtered
+    except Exception:
+        pass
+
+    return pd.DataFrame()
+
 
 def fetch_intraday_minute_akshare(contract_code: str) -> pd.DataFrame:
     """
@@ -24,6 +52,7 @@ def fetch_intraday_minute_akshare(contract_code: str) -> pd.DataFrame:
         return df
     except Exception:
         return pd.DataFrame()
+
 
 def load_historical_parquet(data_dir: str = "./data_parquet", years: list = None) -> pd.DataFrame:
     """预留接口：后续拿到 2015-2026 历史数据包后按年切分放入 ./data_parquet"""
